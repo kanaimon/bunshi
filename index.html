@@ -41,6 +41,12 @@ small{font-size:13px;display:block}
 #bar{bottom:calc(10px + env(safe-area-inset-bottom,0px))}
 .screen{padding:calc(16px + env(safe-area-inset-top,0px)) calc(16px + env(safe-area-inset-right,0px)) calc(16px + env(safe-area-inset-bottom,0px)) calc(16px + env(safe-area-inset-left,0px))}
 @media(max-height:480px) and (orientation:landscape){#bar{left:calc(12px + env(safe-area-inset-left,0px))}}
+input{font:inherit;min-height:46px;flex:1 1 150px;width:0;padding:8px 12px;border:2px solid var(--ink);border-radius:8px;background:#fff;color:var(--ink);-webkit-user-select:text;user-select:text}
+input:focus-visible{outline:4px solid var(--red);outline-offset:2px}
+#nform{margin:14px 0}#nform small{margin-top:6px}#mRank{width:100%}
+ol{margin:8px 0 0;padding:0;list-style:none;counter-reset:n}
+li{display:flex;gap:8px;padding:5px 8px;border-radius:6px;counter-increment:n}li::before{content:counter(n);width:1.6em;flex:none;font-weight:700}
+li span{flex:1;overflow-wrap:anywhere}li b{white-space:nowrap}li.me{background:var(--yellow)}
 #install{background:#fff3c4;border-radius:8px;padding:12px 14px;margin:14px 0}
 </style>
 </head>
@@ -59,20 +65,30 @@ small{font-size:13px;display:block}
       <p>水からカフェインまで、形もまちまちな分子を皿に積みます。回して、置いて、ひとつでも落としたら終了。</p>
       <p id="bestTower"></p><div class="row"><button id="goOne">1人</button><button id="goTwo">2人で交代</button></div></section>
   </div>
+  <button id="mRank">ランキングを見る</button>
   <p>指かマウスで左右に動かし、離すと落ちます。つみあげの回転はボタンで（長押しで回り続けます）。<span class="keys">キーボードは <b>← →</b> で移動、<b>スペース</b>で落とす、<b>Q / E</b> で回転（つみあげのみ）。</span></p>
   <div id="install" hidden><b>ホーム画面に追加すると、アプリのように遊べます</b>
     <p id="iosHow" hidden>Safariの共有ボタンから「ホーム画面に追加」を選びます。</p>
     <button id="add" hidden>ホーム画面に追加</button></div>
-  <p id="noSave" hidden>今の権限では、あなたの記録は「みんなの最高」に入りません。ページの持ち主に記録を保存できる権限を頼んでください。</p>
   <small>「縮環」の反応はゲーム用の簡略化で、実際の合成経路ではありません。つみあげではC–HのHを省略しています。</small>
 </div></main>
 <section id="paused" class="screen" hidden><div class="panel">
   <h2>メニュー</h2><div id="pnow"></div><p id="pnote"></p>
   <div class="row"><button id="resume">つづける</button><button id="quit">やめる</button></div>
 </div></section>
+<section id="rank" class="screen" hidden><div class="panel">
+  <h2>ランキング</h2>
+  <form id="nform"><label for="nick">ニックネーム（10文字まで）</label>
+    <div class="row"><input id="nick" maxlength="10" autocomplete="off" enterkeyhint="done"><button>登録</button></div>
+    <small>登録すると、自己ベストがランキングに載ります。このゲームを開いた人なら誰でも見られるので、本名は避けてください。</small></form>
+  <p id="rmsg" role="status" hidden></p>
+  <div class="modes"><section><h3>縮環ビーカー</h3><ol id="r-mix"></ol><p id="n-mix" hidden>まだ記録がありません</p></section>
+  <section><h3>つみあげ天秤</h3><ol id="r-tower"></ol><p id="n-tower" hidden>まだ記録がありません</p></section></div>
+  <button id="rback">もどる</button>
+</div></section>
 <section id="over" class="screen" hidden><div class="panel">
   <h2 id="ot"></h2><div id="big"></div><p id="od"></p>
-  <div class="row"><button id="again">もう一度</button><button id="home">メニューへ</button></div>
+  <div class="row"><button id="again">もう一度</button><button id="home">メニューへ</button><button id="oRank">ランキング</button></div>
 </div></section>
 
 <script>/*!
@@ -216,33 +232,54 @@ const BW = 372, BT = 150, BB = 610, CX = 210, LINE = 185; // ビーカーの寸�
 let now = 0, S = null, eng = null, fx = [], best = { mix:0, tower:0 };
 try { best = { ...best, ...JSON.parse(localStorage.getItem('bunshi-lab') || '{}') }; } catch {}
 const store = () => { try { localStorage.setItem('bunshi-lab', JSON.stringify(best)); } catch {} };
-/* みんなの最高記録: 1人1件 scores/<id> に自己ベストを保存し、全員分の最大を表示する。Claude の外で開いたときは何も出ない */
-let topAll = null, push = () => {};
-const int = v => Number.isFinite(v) && v > 0 ? Math.floor(v) : 0;
-async function shared(){
-  const [db, user] = await Promise.all(['db', 'user'].map(n => window.claude?.use?.(n)));
-  if (!db) return;
-  db.collection('scores').onSnapshot(s => {
-    const all = s.docs.map(d => d.data() || {}), max = k => Math.max(0, ...all.map(d => int(d[k])));
-    topAll = { mix:max('mix'), tower:max('tower') }; showBest();
-  }, () => {});
-  if (await user?.can('data.write') === false) $('noSave').hidden = false;
-  const id = await user?.id(); if (!id) return;
-  const ref = db.doc('scores/' + id); let busy = false;
-  push = async () => { // 保存済みの記録より良いときだけ書く
-    if (busy) return; busy = true;
-    try {
-      for (let i = 0; i < 5; i++) {
-        const s = await ref.get(); if (s.metadata?.fromCache) break;
-        const d = s.exists ? s.data() : {}, m = { mix:Math.max(best.mix, int(d.mix)), tower:Math.max(best.tower, int(d.tower)) };
-        best = { ...best, ...m }; store(); showBest(); // 別の端末で出した自己ベストも反映
-        if (m.mix === int(d.mix) && m.tower === int(d.tower)) break;
-        await ref.set(m); $('noSave').hidden = true;
-      }
-    } catch (e) { if (user && await user.can('data.write') === false) $('noSave').hidden = false; }
-    busy = false;
-  };
-  push();
+/* みんなの記録: Firestore の scores/<端末ごとのID> に {name, mix, tower} を1件ずつ保存する。
+   ニックネームを登録した人だけが載る */
+const API = 'https://firestore.googleapis.com/v1/projects/bunshi-b8aa7/databases/(default)/documents';
+const mem = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch {} return null; };
+const int = v => Number.isFinite(+v) && +v > 0 ? Math.floor(+v) : 0;
+let topAll = null, ranks = null, myName = mem('bunshi-name') || '', myId = mem('bunshi-id'), busy = false;
+if (!myId) { myId = [...crypto.getRandomValues(new Uint8Array(12))].map(b => b.toString(16).padStart(2, '0')).join(''); mem('bunshi-id', myId); }
+async function call(path, opt){
+  const res = await fetch(API + path, { ...opt, headers:{ 'Content-Type':'application/json' }, signal:AbortSignal.timeout?.(10000) });
+  if (!res.ok) throw new Error(res.status); return res.json();
+}
+async function load(){
+  const q = k => call(':runQuery', { method:'POST', body:JSON.stringify({ structuredQuery:{ from:[{ collectionId:'scores' }], orderBy:[{ field:{ fieldPath:k }, direction:'DESCENDING' }], limit:20 } }) })
+    .then(a => a.filter(x => x.document).map(({ document:d }) => ({ id:d.name.split('/').pop(), name:String(d.fields?.name?.stringValue || '').slice(0, 12), v:int(d.fields?.[k]?.integerValue) })).filter(x => x.v));
+  const [mix, tower] = await Promise.all([q('mix'), q('tower')]);
+  ranks = { mix, tower }; topAll = { mix:mix[0]?.v || 0, tower:tower[0]?.v || 0 }; showBest();
+}
+async function push(){ // 自己ベストか名前が変わったときだけ送る。圏外なら次の機会に送り直す
+  if (!myName || busy || !(best.mix || best.tower)) return;
+  const d = { name:myName, mix:Math.min(best.mix, 1e6), tower:Math.min(best.tower, 1000) }, key = JSON.stringify(d);
+  if (mem('bunshi-sent') === key) return;
+  busy = true;
+  try {
+    await call('/scores/' + myId, { method:'PATCH', body:JSON.stringify({ fields:{ name:{ stringValue:d.name }, mix:{ integerValue:String(d.mix) }, tower:{ integerValue:String(d.tower) } } }) });
+    mem('bunshi-sent', key);
+  } finally { busy = false; }
+}
+async function sync(){
+  let ok = true;
+  try { await push(); } catch { ok = false; }
+  try { await load(); } catch { ok = false; }
+  return ok;
+}
+let rankFrom = 'menu';
+function drawRank(msg){
+  $('rmsg').textContent = msg || ''; $('rmsg').hidden = !msg;
+  for (const [k, unit] of [['mix', '点'], ['tower', '分子']]) {
+    const rows = ranks?.[k] || [];
+    $('r-' + k).replaceChildren(...rows.map(x => {
+      const li = document.createElement('li'), n = document.createElement('span'), v = document.createElement('b');
+      n.textContent = x.name || '名無し'; v.textContent = x.v + unit; if (x.id === myId) li.className = 'me'; li.append(n, v); return li;
+    }));
+    $('n-' + k).hidden = !ranks || rows.length > 0;
+  }
+}
+async function openRank(from){
+  rankFrom = from; $(from).hidden = true; $('rank').hidden = false; $('nick').value = myName; drawRank('読み込み中…');
+  const ok = await sync(); drawRank(ok ? '' : '通信できませんでした。記録は端末に残っているので、つながったときに送ります。');
 }
 const bodies = () => Composite.allBodies(eng.world).filter(b => !b.isStatic);
 const randMix = () => [0,0,0,1,1,1,2,2,3,4][Math.random() * 10 | 0];
@@ -352,7 +389,7 @@ function end(quit = false){ // quit: 自分でやめたとき。記録の扱い�
     $('ot').textContent = S.players === 2 ? quit ? 'ここまでの記録' : `プレイヤー${2 - S.turn}の勝ち！` : rec ? '新記録！' : quit ? 'ここまでの記録' : 'くずれた！';
     $('big').textContent = S.count + '分子'; $('od').textContent = `積み上げた高さ ${nm(S.top)} nm`;
   }
-  store(); push(); $('bar').hidden = true; const g = S; setTimeout(() => { if (S === g) $('over').hidden = false; }, quit ? 0 : 900);
+  store(); sync(); $('bar').hidden = true; const g = S; setTimeout(() => { if (S === g) $('over').hidden = false; }, quit ? 0 : 900);
 }
 function menu(){
   S = null; $('menu').hidden = false; $('over').hidden = $('bar').hidden = true;
@@ -501,7 +538,7 @@ cv.addEventListener('pointermove', ev => { if (finger == null || finger === ev.p
 cv.addEventListener('pointerdown', ev => { if (finger != null) return; finger = ev.pointerId; audio(); cv.setPointerCapture(ev.pointerId); if (S) S.down = !!S.held; aim(toX(ev)); });
 cv.addEventListener('pointerup', ev => { if (finger !== ev.pointerId) return; finger = null; if (S?.down) { S.down = false; aim(toX(ev)); drop(); } });
 cv.addEventListener('pointercancel', ev => { if (finger === ev.pointerId) { finger = null; if (S) S.down = false; } });
-addEventListener('contextmenu', ev => ev.preventDefault());
+addEventListener('contextmenu', ev => { if (ev.target.tagName !== 'INPUT') ev.preventDefault(); });
 addEventListener('keydown', ev => {
   if (!S || S.over) return;
   const k = ev.code;
@@ -514,6 +551,14 @@ addEventListener('keydown', ev => {
 });
 $('goMix').onclick = () => start('mix'); $('goOne').onclick = () => start('tower'); $('goTwo').onclick = () => start('tower', 2);
 $('again').onclick = () => start(S.mode, S.players); $('home').onclick = menu;
+$('mRank').onclick = () => openRank('menu'); $('oRank').onclick = () => openRank('over');
+$('rback').onclick = () => { $('rank').hidden = true; $(rankFrom).hidden = false; };
+$('nform').onsubmit = async ev => {
+  ev.preventDefault(); myName = $('nick').value.trim().slice(0, 10); mem('bunshi-name', myName); $('nick').value = myName; $('nick').blur();
+  if (!myName) return drawRank('ニックネームを入れてください。');
+  drawRank('登録中…'); const ok = await sync();
+  drawRank(!ok ? '通信できませんでした。つながったときに送ります。' : best.mix || best.tower ? '登録しました。' : '登録しました。1回遊ぶとランキングに載ります。');
+};
 $('pause').onclick = () => pause(true); $('resume').onclick = () => pause(false); $('quit').onclick = () => end(true);
 for (const [id, d] of [['rotL', -1], ['rotR', 1]]) { // 長押しで回り続ける
   let t; const b = $(id), stop = () => clearTimeout(t), rep = () => { turn(d); t = setTimeout(rep, 90); };
@@ -529,7 +574,7 @@ if (!matchMedia('(display-mode: standalone)').matches && !navigator.standalone) 
   addEventListener('beforeinstallprompt', ev => { ev.preventDefault(); ask = ev; $('install').hidden = $('add').hidden = false; });
   $('add').onclick = () => { ask?.prompt(); $('install').hidden = true; };
 }
-menu(); requestAnimationFrame(frame); shared().catch(() => {});
+menu(); requestAnimationFrame(frame); sync(); addEventListener('online', sync);
 </script>
 </body>
 </html>
